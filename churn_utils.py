@@ -7,6 +7,9 @@ import pandas as pd
 NONNEGATIVE_FIELDS = {"Tenure Months", "Monthly Charges", "Total Charges", "CLTV"}
 INTEGER_FIELDS = {"Tenure Months"}
 
+# If more than this share of a column is missing or unrecognized, the column is
+# probably in the wrong format; block scoring instead of imputing everyone.
+MAX_BAD_SHARE = 0.5
 
 def validate_and_prepare(original: pd.DataFrame, artifact: dict):
     """Return (cleaned predictors, issue table, row flags, blocking errors).
@@ -51,29 +54,40 @@ def validate_and_prepare(original: pd.DataFrame, artifact: dict):
             lambda old: f"{old}, {column}" if old else column
         )
 
+    def check_column(column, invalid, hint):
+        # Block when most of a column is unrecognized (e.g. 0/1 instead of Yes/No).
+        if invalid.sum() > MAX_BAD_SHARE * len(x):
+            blocking.append(f"{column}: more than half the values are unrecognized. {hint} Fix this column and upload again.")
+
     for col in numeric:
         raw = x[col]
         # Empty strings and whitespace are treated as missing, rather than invalid.
         blanks = raw.isna() | raw.astype("string").str.strip().eq("").fillna(False)
         converted = pd.to_numeric(raw.where(~blanks), errors="coerce")
         invalid = (~blanks) & converted.isna()
+        invalid |= converted.abs().eq(np.inf).fillna(False)  # "inf" parses as a number but breaks the model
         if col in NONNEGATIVE_FIELDS:
             invalid |= converted.lt(0).fillna(False)
         if col in INTEGER_FIELDS:
             invalid |= (converted.notna() & (converted % 1 != 0))
         register(col, blanks, "Missing", "Median from training data")
         register(col, invalid, "Invalid", "Set to missing; training median")
+        check_column(col, invalid, "Expected plain numbers, such as 70.35.")
         converted.loc[invalid | blanks] = np.nan
         x[col] = converted.astype(float)
 
     for col in categoricals:
         raw = x[col]
         blank = raw.isna() | raw.astype("string").str.strip().eq("").fillna(False)
-        # Model trained on string categories; clean only surrounding whitespace.
-        normalized = raw.astype("string").str.strip()
-        unknown = (~blank) & (~normalized.isin(known[col]))
+        # Match known categories ignoring capitalization and extra spaces,
+        # e.g. "two year" or " TWO  YEAR " -> "Two year".
+        canonical = {" ".join(str(c).lower().split()): c for c in known[col]}
+        key = raw.astype("string").str.lower().str.split().str.join(" ")
+        normalized = key.map(canonical).astype("string")
+        unknown = (~blank) & normalized.isna()
         register(col, blank, "Missing", "Training mode (most frequent)")
         register(col, unknown, "Invalid", "Set to missing; training mode")
+        check_column(col, unknown, "Expected values: " + ", ".join(map(str, known[col])) + ".")
         normalized.loc[blank | unknown] = pd.NA
         x[col] = normalized.astype(object).where(normalized.notna(), np.nan)
 
@@ -83,8 +97,9 @@ def validate_and_prepare(original: pd.DataFrame, artifact: dict):
         ["Missing and invalid", "Invalid inputs imputed", "Missing inputs imputed"],
         default="Complete",
     )
+    if blocking:
+        return None, pd.DataFrame(problems, columns=["Column", "Problem", "Rows", "Handling"]), None, blocking
     return x, pd.DataFrame(problems, columns=["Column", "Problem", "Rows", "Handling"]), flags, []
-
 
 def predict_customers(original, x, flags, artifact, reference=None):
     transformed = artifact["preprocessor"].transform(x)
@@ -277,12 +292,12 @@ def recommend_interventions(results: pd.DataFrame) -> pd.DataFrame:
     """
     tenure = pd.to_numeric(results["Tenure Months"], errors="coerce")
     monthly = pd.to_numeric(results["Monthly Charges"], errors="coerce")
-    text = lambda col: results[col].astype("string").str.strip()
+    text = lambda col: results[col].astype("string").str.lower().str.split().str.join(" ")
     risk = results["Risk Category"]
-    month_to_month = text("Contract").eq("Month-to-month").fillna(False)
-    has_internet = text("Internet Service").isin(["DSL", "Fiber optic"]).fillna(False)
-    no_support = text("Tech Support").eq("No").fillna(False)
-    no_security = text("Online Security").eq("No").fillna(False)
+    month_to_month = text("Contract").eq("month-to-month").fillna(False)
+    has_internet = text("Internet Service").isin(["dsl", "fiber optic"]).fillna(False)
+    no_support = text("Tech Support").eq("no").fillna(False)
+    no_security = text("Online Security").eq("no").fillna(False)
 
     low = risk.eq("Low")
     new = tenure.lt(NEW_CUSTOMER_MONTHS).fillna(False)

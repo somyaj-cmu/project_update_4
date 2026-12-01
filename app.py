@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from churn_utils import validate_and_prepare, predict_customers, apply_threshold, segment_summary, make_outreach_shortlist
+from churn_utils import (validate_and_prepare, predict_customers, apply_threshold, segment_summary, make_outreach_shortlist, reference_profile)
 
 st.set_page_config(page_title="Customer Churn & Retention Dashboard", page_icon="📊", layout="wide")
 st.title("Customer Churn & Retention Dashboard")
@@ -41,6 +41,15 @@ except FileNotFoundError:
 except Exception:
     st.error("Unable to load the model. Check that the artifact and scikit-learn version are compatible.")
     st.stop()
+
+@st.cache_resource
+def load_reference_profile():
+    # "Typical customer" used to explain each prediction. test_data.csv is a held-out
+    # sample from the same population as the training data. Returns None if unavailable.
+    try:
+        return reference_profile(model, pd.read_csv(Path(__file__).with_name("test_data.csv")))
+    except Exception:
+        return None
 
 with st.expander("Expected CSV columns / example file", expanded=False):
     st.write(", ".join(model["feature_columns"]))
@@ -108,11 +117,11 @@ active_confirmed = st.checkbox(
          "This confirmation describes the intended use, not a guarantee of data quality.")
 if st.button("Generate churn predictions", type="primary", disabled=not active_confirmed):
     try:
-        st.session_state["predictions"] = predict_customers(original, x, flags, model)
+        st.session_state["predictions"] = predict_customers(original, x, flags, model, load_reference_profile())
         st.session_state["file_id"] = (upload.name, upload.size, upload.getvalue())
     except (ValueError, TypeError, KeyError) as exc:
         st.error(f"Prediction could not be completed. Review your CSV format. ({type(exc).__name__})")
-
+            
 file_id = (upload.name, upload.size, upload.getvalue())
 if st.session_state.get("file_id") != file_id:
     st.info("Review the data quality report, confirm the intended input snapshot, then select **Generate churn predictions**.")
@@ -173,7 +182,7 @@ if sort_col not in filtered.columns:
     st.info("CLTV not available; sorting by churn probability instead.")
     sort_col = "Churn Probability"
 filtered = filtered.sort_values(sort_col, ascending=False)
-col_order = ([c for c in ["CustomerID", "Customer Segment", "Churn Probability", "Risk Category",
+col_order = ([c for c in ["CustomerID", "Customer Segment", "Churn Probability", "Risk Category", "Top Risk Drivers",
                            "CLTV", "Expected Value at Risk (proxy)", "Data Quality Flag", "Affected Fields"]
               if c in filtered.columns])
 other_cols = [c for c in filtered.columns if c not in col_order]
@@ -183,6 +192,9 @@ st.dataframe(filtered[col_order + other_cols], hide_index=True, use_container_wi
 st.caption("The risk × CLTV value is a **ranking proxy**, not a monetary forecast of "
            "preventable losses or a measure of retention ROI. Higher-risk customers are "
            "not necessarily more likely to respond to outreach.")
+st.caption("**Top Risk Drivers** lists up to three factors that raise this customer's predicted risk "
+           "the most compared with a typical customer, based on the model's coefficients. "
+           "They explain the prediction; they are associations, not proven reasons the customer will leave.")
 st.download_button("Download filtered predictions (CSV)", filtered.to_csv(index=False).encode("utf-8"),
                    "churn_predictions.csv", "text/csv", use_container_width=True)
 
@@ -200,7 +212,7 @@ if shortlist.empty:
     st.warning("No customers match the current filters. Broaden the risk/segment selection.")
 else:
     display_cols = ([c for c in ["Review Priority", "CustomerID", "Source Row Number", "Churn Probability", "Risk Category",
-                                  "Customer Segment", "CLTV", "Expected Value at Risk (proxy)",
+                                  "Top Risk Drivers", "Customer Segment", "CLTV", "Expected Value at Risk (proxy)",
                                   "Data Quality Flag", "Outreach Status", "Agent Notes"]
                      if c in shortlist.columns])
     st.dataframe(shortlist[display_cols], hide_index=True, use_container_width=True)

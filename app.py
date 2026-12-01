@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from churn_utils import (validate_and_prepare, predict_customers, apply_threshold, segment_summary, make_outreach_shortlist, reference_profile)
+from churn_utils import (validate_and_prepare, predict_customers, apply_threshold, segment_summary, make_outreach_shortlist, reference_profile, INTERVENTIONS)
 
 st.set_page_config(page_title="Customer Churn & Retention Dashboard", page_icon="📊", layout="wide")
 st.title("Customer Churn & Retention Dashboard")
@@ -15,8 +15,9 @@ st.caption("Estimate churn risk, review customer segments, and prepare an outrea
 st.info("**Intended workflow:** A retention agent uploads a batch of **currently active** customers "
         "during a periodic outreach-planning cycle, reviews data-quality warnings, and "
         "selects a limited number of customers for manual review. Only information known "
-        "**before** the outreach decision should be provided. This is decision support, "
-        "not an automated retention-offer recommendation.")
+        "**before** the outreach decision should be provided. The app suggests a retention "
+        "action for each customer using simple business rules; an agent reviews every "
+        "suggestion before acting.")
 with st.expander("Prediction timing and dataset limitations", expanded=False):
     st.write("The historical Telco dataset contains churn outcomes but does not establish "
              "a timestamped pre-churn feature snapshot or a defined prediction window. "
@@ -226,16 +227,55 @@ else:
                "CSV in your team's approved customer-management system. In-app statuses "
                "are not saved or synchronized across agents.")
 
-st.subheader("6. Model uncertainty and appropriate use")
+st.subheader("6. Recommended interventions")
+st.write("Each customer gets one suggested retention action based on simple business rules "
+         "(below). Use the shortlist from section 5 to decide **who** to contact and this "
+         "section to decide **how**.")
+with st.expander("How interventions are assigned", expanded=False):
+    st.markdown("""Rules are checked in order; the first one that matches is used.
+1. **Low risk** → No action (monitor)
+2. **Tenure under 12 months** → Onboarding support
+3. **High risk, month-to-month contract, monthly bill of $70 or more** → Discount for contract upgrade
+4. **Has internet but no tech support or no online security** → Tech support / security call
+5. **Anything else** → General check-in call
+
+Discounts cost money, so they are reserved for High-risk customers. These are rule-based
+suggestions, not model predictions: the model does not estimate which action will work.""")
+    st.dataframe(pd.DataFrame({"Intervention": list(INTERVENTIONS), "What the agent does": list(INTERVENTIONS.values())}),
+                 hide_index=True, use_container_width=True)
+
+order = list(INTERVENTIONS)
+mix = pd.DataFrame({
+    "Customers on shortlist": shortlist["Recommended Intervention"].value_counts() if not shortlist.empty else pd.Series(dtype=int),
+    "All customers after filters": filtered["Recommended Intervention"].value_counts(),
+}).reindex(order).fillna(0).astype(int)
+mix = mix[mix.sum(axis=1) > 0]
+st.write("**Intervention mix**")
+st.dataframe(mix, use_container_width=True)
+
+if shortlist.empty:
+    st.info("No customers on the shortlist. Adjust the filters in section 4.")
+else:
+    chosen = st.multiselect("Show interventions", [a for a in order if a in set(shortlist["Recommended Intervention"])],
+                            default=[a for a in order if a in set(shortlist["Recommended Intervention"])])
+    plan = shortlist[shortlist["Recommended Intervention"].isin(chosen)]
+    plan_cols = [c for c in ["Review Priority", "CustomerID", "Source Row Number", "Churn Probability",
+                             "Risk Category", "Recommended Intervention", "Intervention Reason",
+                             "Top Risk Drivers", "Outreach Status", "Agent Notes"] if c in plan.columns]
+    st.dataframe(plan[plan_cols], hide_index=True, use_container_width=True)
+    st.download_button("Download intervention plan (CSV)", plan[plan_cols].to_csv(index=False).encode("utf-8"),
+                       "intervention_plan.csv", "text/csv", use_container_width=True)
+
+st.subheader("7. Model uncertainty and appropriate use")
 with st.expander("Read before using predictions for retention decisions", expanded=True):
     st.markdown("""- **Estimated risk is not certainty.** A churn probability is a model estimate, and it may be miscalibrated for new customers or periods.
 - **Prediction horizon is unverified.** The historical dataset does not establish whether the model predicts departures in a particular future interval.
 - **Input quality matters.** Missing or invalid fields are flagged and imputed from training data; unfamiliar customer types or changes over time may reduce reliability.
 - **Associations are not causes.** Model coefficients and segment patterns do not prove why a specific customer might leave.
-- **Churn risk is not uplift.** The model does not predict who will respond to a discount, call, or retention offer. An agent should review customer context and follow existing eligibility and consent policies before acting.
+- **Churn risk is not uplift.** The model does not predict who will respond to a discount, call, or retention offer. Recommended interventions come from business rules, so an agent should review customer context and follow existing eligibility and consent policies before acting.
 - **Capacity ranking is a heuristic.** The top-N shortlist prioritizes review, not guaranteed savings, fairness, or optimal intervention selection.""")
 
-st.subheader("7. Global model interpretation")
+st.subheader("8. Global model interpretation")
 with st.expander("View logistic regression coefficients and caveats"):
     names = list(model["preprocessor"].get_feature_names_out()) + [
         f"Cluster {i+1} indicator" for i in range(model["cluster_count"])]

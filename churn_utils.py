@@ -86,7 +86,7 @@ def validate_and_prepare(original: pd.DataFrame, artifact: dict):
     return x, pd.DataFrame(problems, columns=["Column", "Problem", "Rows", "Handling"]), flags, []
 
 
-def predict_customers(original, x, flags, artifact):
+def predict_customers(original, x, flags, artifact, reference=None):
     transformed = artifact["preprocessor"].transform(x)
     clusters = artifact["kmeans"].predict(transformed)
     matrix = np.column_stack([transformed, np.eye(artifact["cluster_count"])[clusters]])
@@ -94,6 +94,7 @@ def predict_customers(original, x, flags, artifact):
     result = original.copy().reset_index(drop=True)
     result["Customer Segment"] = pd.Series(clusters + 1).map(lambda k: f"Cluster {k}")
     result["Churn Probability"] = probs
+    result["Top Risk Drivers"] = explain_drivers(x.reset_index(drop=True), transformed, artifact, reference).to_numpy()
     for col in flags.columns:
         result[col] = flags[col].reset_index(drop=True)
     return result
@@ -139,3 +140,105 @@ def make_outreach_shortlist(filtered: pd.DataFrame, capacity: int, sort_column: 
     shortlist["Outreach Status"] = "Not reviewed"
     shortlist["Agent Notes"] = ""
     return shortlist
+
+
+# ---------------------------------------------------------------------------
+# Per-customer risk drivers
+# ---------------------------------------------------------------------------
+# Plain-English labels for common categorical values. Anything not listed
+# falls back to "<Column>: <value>".
+_CATEGORY_LABELS = {
+    ("Contract", "Month-to-month"): "Month-to-month contract",
+    ("Contract", "One year"): "One-year contract",
+    ("Internet Service", "Fiber optic"): "Fiber optic internet",
+    ("Internet Service", "DSL"): "DSL internet",
+    ("Online Security", "No"): "No online security",
+    ("Online Backup", "No"): "No online backup",
+    ("Device Protection", "No"): "No device protection",
+    ("Tech Support", "No"): "No tech support",
+    ("Streaming TV", "Yes"): "Streams TV",
+    ("Streaming Movies", "Yes"): "Streams movies",
+    ("Payment Method", "Electronic check"): "Pays by electronic check",
+    ("Payment Method", "Mailed check"): "Pays by mailed check",
+    ("Paperless Billing", "Yes"): "Paperless billing",
+    ("Senior Citizen", "Yes"): "Senior citizen",
+    ("Dependents", "No"): "No dependents",
+    ("Partner", "No"): "No partner",
+    ("Multiple Lines", "Yes"): "Multiple phone lines",
+}
+
+_NUMERIC_LABELS = {
+    # column: (label when value is LOW, label when value is HIGH, value format)
+    "Tenure Months": ("Short tenure", "Long tenure", "{:.0f} mo"),
+    "Monthly Charges": ("Low monthly charges", "High monthly charges", "${:,.0f}/mo"),
+    "Total Charges": ("Low total charges", "High total charges", "${:,.0f}"),
+    "CLTV": ("Low lifetime value", "High lifetime value", "{:,.0f}"),
+}
+
+
+def reference_profile(artifact: dict, reference_df: pd.DataFrame) -> np.ndarray:
+    """Average encoded customer from a reference sample (e.g. the bundled test_data.csv).
+
+    test_data.csv is a stratified hold-out sample from the same population as the
+    training data, so its average is a good stand-in for "the typical customer".
+    """
+    x_ref, _, _, errors = validate_and_prepare(reference_df, artifact)
+    if errors:
+        raise ValueError("Reference data does not match the model schema")
+    return artifact["preprocessor"].transform(x_ref).mean(axis=0)
+
+
+def explain_drivers(x: pd.DataFrame, transformed: np.ndarray, artifact: dict,
+                    reference: np.ndarray | None = None, top_n: int = 3,
+                    min_effect: float = 0.15) -> pd.Series:
+    """Return the top factors pushing each customer's churn risk UP, as plain text.
+
+    For every encoded input, contribution = coefficient x (customer value - typical value),
+    on the model's log-odds scale; one-hot columns are summed back to their original
+    feature. "Typical value" comes from `reference` (average customer); if none is
+    given, numeric features use the training mean (z = 0) and categories use an
+    equal-weight average. Cluster indicators are excluded (no plain-language meaning).
+    Only factors that raise risk by at least `min_effect` log-odds are listed.
+    These are associations learned by the model, not proven causes.
+    """
+    coefs = artifact["classifier"].coef_.ravel()
+    numeric = list(artifact["numeric_features"])
+    categoricals = list(artifact["categorical_features"])
+    onehot = artifact["preprocessor"].named_transformers_["categorical"].named_steps["onehot"]
+    n_rows, n_enc = transformed.shape
+    coefs = coefs[:n_enc]  # drop cluster-indicator coefficients
+    if reference is None:
+        reference = np.zeros(n_enc)
+        pos = len(numeric)
+        for cats in onehot.categories_:
+            reference[pos:pos + len(cats)] = 1.0 / len(cats)
+            pos += len(cats)
+    effect = coefs * (transformed - reference)
+
+    contribs, labels = [], []
+    for j, col in enumerate(numeric):
+        contribs.append(effect[:, j])
+        low_lbl, high_lbl, fmt = _NUMERIC_LABELS.get(col, (f"Low {col}", f"High {col}", "{:,.1f}"))
+        raw = pd.to_numeric(x[col], errors="coerce").to_numpy()
+        above = transformed[:, j] > reference[j]
+        labels.append([
+            (high_lbl if above[i] else low_lbl) + (f" ({fmt.format(raw[i])})" if not np.isnan(raw[i]) else "")
+            for i in range(n_rows)
+        ])
+
+    start = len(numeric)
+    for col, cats in zip(categoricals, onehot.categories_):
+        k = len(cats)
+        contribs.append(effect[:, start:start + k].sum(axis=1))
+        active = transformed[:, start:start + k].argmax(axis=1)
+        labels.append([_CATEGORY_LABELS.get((col, cats[a]), f"{col}: {cats[a]}") for a in active])
+        start += k
+
+    contribs = np.column_stack(contribs)
+    labels = np.array(labels, dtype=object).T
+    drivers = []
+    for i in range(n_rows):
+        order = np.argsort(-contribs[i])
+        top = [labels[i, j] for j in order[:top_n] if contribs[i, j] >= min_effect]
+        drivers.append("; ".join(top) if top else "No strong risk factors")
+    return pd.Series(drivers)

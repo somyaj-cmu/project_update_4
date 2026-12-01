@@ -199,11 +199,14 @@ qright.metric("Selected for review", f"{len(shortlist):,}")
 if shortlist.empty:
     st.warning("No customers match the current filters. Broaden the risk/segment selection.")
 else:
-    display_cols = ([c for c in ["Review Priority", "CustomerID", "Churn Probability", "Risk Category",
+    display_cols = ([c for c in ["Review Priority", "CustomerID", "Source Row Number", "Churn Probability", "Risk Category",
                                   "Customer Segment", "CLTV", "Expected Value at Risk (proxy)",
                                   "Data Quality Flag", "Outreach Status", "Agent Notes"]
                      if c in shortlist.columns])
     st.dataframe(shortlist[display_cols], hide_index=True, use_container_width=True)
+    if "CustomerID" not in shortlist.columns:
+            st.caption("No CustomerID column was uploaded, so customers are identified by "
+                       "**Source Row Number**: the line number in your uploaded CSV (the header is line 1).")
     st.download_button("Download prioritized outreach review list (CSV)",
                        shortlist.to_csv(index=False).encode("utf-8"),
                        "outreach_review_shortlist.csv", "text/csv", use_container_width=True)

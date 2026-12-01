@@ -113,6 +113,7 @@ def apply_threshold(results, threshold: float, low_cutoff: float = 0.30):
     if "CLTV" in out.columns:
         cltv = pd.to_numeric(out["CLTV"], errors="coerce").clip(lower=0)
         out["Expected Value at Risk (proxy)"] = out["Churn Probability"] * cltv
+    out[["Recommended Intervention", "Intervention Reason"]] = recommend_interventions(out)
     return out
 
 
@@ -242,3 +243,75 @@ def explain_drivers(x: pd.DataFrame, transformed: np.ndarray, artifact: dict,
         top = [labels[i, j] for j in order[:top_n] if contribs[i, j] >= min_effect]
         drivers.append("; ".join(top) if top else "No strong risk factors")
     return pd.Series(drivers)
+
+# ---------------------------------------------------------------------------
+# Rule-based intervention recommendations
+# ---------------------------------------------------------------------------
+# Business rules, not model outputs. Thresholds are easy to tune here.
+NEW_CUSTOMER_MONTHS = 12      # tenure below this -> onboarding support
+HIGH_BILL_MONTHLY = 70.0      # roughly the median monthly charge in the Telco data
+
+INTERVENTIONS = {
+    "Onboarding support": "New customer: walk through services, fix setup issues, set expectations.",
+    "Discount for contract upgrade": "Offer a discount for moving to a one- or two-year contract.",
+    "Tech support / security call": "Call to offer a tech support or online security trial.",
+    "General check-in call": "Call to check satisfaction and surface any problems early.",
+    "No action (monitor)": "Low predicted risk; no outreach needed this cycle.",
+}
+
+
+def recommend_interventions(results: pd.DataFrame) -> pd.DataFrame:
+    """Return 'Recommended Intervention' and 'Intervention Reason' for each customer.
+
+    Rules are checked in order and the first match wins:
+      1. Low risk                                   -> No action (monitor)
+      2. Tenure < NEW_CUSTOMER_MONTHS               -> Onboarding support
+      3. Month-to-month AND High risk AND
+         monthly charge >= HIGH_BILL_MONTHLY        -> Discount for contract upgrade
+      4. Has internet but no tech support or
+         no online security                         -> Tech support / security call
+      5. Anything else                              -> General check-in call
+    Discounts cost money, so they are reserved for High-risk customers; Medium-risk
+    month-to-month customers fall through to a call. These are suggestions for an
+    agent to review, not predictions of which action will work.
+    """
+    tenure = pd.to_numeric(results["Tenure Months"], errors="coerce")
+    monthly = pd.to_numeric(results["Monthly Charges"], errors="coerce")
+    text = lambda col: results[col].astype("string").str.strip()
+    risk = results["Risk Category"]
+    month_to_month = text("Contract").eq("Month-to-month").fillna(False)
+    has_internet = text("Internet Service").isin(["DSL", "Fiber optic"]).fillna(False)
+    no_support = text("Tech Support").eq("No").fillna(False)
+    no_security = text("Online Security").eq("No").fillna(False)
+
+    low = risk.eq("Low")
+    new = tenure.lt(NEW_CUSTOMER_MONTHS).fillna(False)
+    discount = month_to_month & risk.eq("High") & monthly.ge(HIGH_BILL_MONTHLY).fillna(False)
+    tech = has_internet & (no_support | no_security)
+
+    action = np.select(
+        [low, new, discount, tech],
+        ["No action (monitor)", "Onboarding support", "Discount for contract upgrade",
+         "Tech support / security call"],
+        default="General check-in call",
+    )
+
+    def reason(i):
+        a = action[i]
+        if a == "No action (monitor)":
+            return "Low predicted churn risk"
+        if a == "Onboarding support":
+            months = int(tenure.iloc[i])
+            return f"New customer ({months} month{'' if months == 1 else 's'})"
+        if a == "Discount for contract upgrade":
+            return f"High risk, month-to-month, ${monthly.iloc[i]:,.0f}/mo bill"
+        if a == "Tech support / security call":
+            missing = [n for n, flag in [("tech support", no_support.iloc[i]),
+                                         ("online security", no_security.iloc[i])] if flag]
+            return "Has internet but no " + " or ".join(missing)
+        return "Elevated risk; no specific rule matched"
+
+    return pd.DataFrame({
+        "Recommended Intervention": action,
+        "Intervention Reason": [reason(i) for i in range(len(results))],
+    }, index=results.index)

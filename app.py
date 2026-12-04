@@ -22,7 +22,7 @@ with st.expander("About this app", expanded=False):
 company's 7,043 residential customers over one quarter. The model is an L2-regularized logistic
 regression with 4 customer clusters as extra features.
 
-**Limitations:** for customers unlike the training data (other countries, business accounts,
+**When not to trust it:** for customers unlike the training data (other countries, business accounts,
 other service types), for files with many flagged or filled-in values, or as proof of *why* a customer
 will leave. Risk scores are estimates, risk drivers are associations, and interventions are business
 rules, not tested predictions of what will work.""")

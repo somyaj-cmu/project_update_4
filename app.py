@@ -12,6 +12,21 @@ st.set_page_config(page_title="Customer Churn & Retention Dashboard", page_icon=
 st.title("Customer Churn & Retention Dashboard")
 st.caption("Estimate churn risk, review customer segments, and prepare an outreach shortlist.")
 
+with st.expander("About this app", expanded=False):
+    st.markdown("""**How to use it**
+1. Upload a CSV of current customers (download the sample file below to see the format).
+2. Review the data quality check, confirm the checkbox, and click **Generate churn predictions**.
+3. Use the shortlist (section 5) to decide who to contact and the recommended interventions (section 6) to decide how.
+
+**What it was built on:** the IBM Telco Customer Churn dataset, a fictional California telecom
+company's 7,043 residential customers over one quarter. The model is an L2-regularized logistic
+regression with 4 customer clusters as extra features.
+
+**Limitations:** for customers unlike the training data (other countries, business accounts,
+other service types), for files with many flagged or filled-in values, or as proof of *why* a customer
+will leave. Risk scores are estimates, risk drivers are associations, and interventions are business
+rules, not tested predictions of what will work.""")
+
 st.info("**Intended workflow:** A retention agent uploads a batch of **currently active** customers "
         "during a periodic outreach-planning cycle, reviews data-quality warnings, and "
         "selects a limited number of customers for manual review. Only information known "

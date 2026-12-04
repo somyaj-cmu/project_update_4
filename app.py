@@ -27,12 +27,14 @@ other service types), for files with many flagged or filled-in values, or as pro
 will leave. Risk scores are estimates, risk drivers are associations, and interventions are business
 rules, not tested predictions of what will work.""")
 
-st.info("**Intended workflow:** A retention agent uploads a batch of **currently active** customers "
+with st.expander("Intended workflow", expanded=False):
+    st.markdown("A retention agent uploads a batch of **currently active** customers "
         "during a periodic outreach-planning cycle, reviews data-quality warnings, and "
         "selects a limited number of customers for manual review. Only information known "
         "**before** the outreach decision should be provided. The app suggests a retention "
         "action for each customer using simple business rules; an agent reviews every "
         "suggestion before acting.")
+    
 with st.expander("Prediction timing and dataset limitations", expanded=False):
     st.write("The historical Telco dataset contains churn outcomes but does not establish "
              "a timestamped pre-churn feature snapshot or a defined prediction window. "
